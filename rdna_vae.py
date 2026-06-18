@@ -124,6 +124,14 @@ _TILE_TABLE_DEFAULT = [
 _MIN_TILE_PX = 256
 _MAX_TILE_PX = 1536
 
+# Temporal (frame) tiling for video VAEs (Wan/HunyuanVideo etc.). Units are LATENT
+# frames. comfy's VAE.decode_tiled already supports tile_t/overlap_t and does the 3D
+# seam blending (sd.py decode_tiled_3d); we just feed it a chunk size. The auto path
+# stays a whole-clip decode (comfy's tile_t=999 default) for typical clips and only
+# chunks genuinely long ones, so short videos are byte-identical to before.
+_TEMPORAL_AUTO_THRESHOLD = 32   # latent frames; auto-chunks only above this
+_TEMPORAL_AUTO_TILE = 16        # latent frames per chunk when auto-chunking
+
 
 def _pick_tile(free_gb: float, arch_family: str) -> int:
     """Largest sensible single-pass PIXEL tile for this free VRAM + arch.
@@ -220,7 +228,9 @@ class RDNAVAEDecodeTiled(io.ComfyNode):
                 "Picks a tile size from free VRAM (arch-clamped) and snaps it to the compression grid so "
                 "every interior tile reuses one tuned conv shape (MIOpen/inductor cache hits). "
                 "'auto' tiles only when the corrected decode estimate won't fit; 'force' always "
-                "tiles (hi-res OOM escape hatch); 'off' is a normal decode. Drop-in replacement "
+                "tiles (hi-res OOM escape hatch); 'off' is a normal decode. For video VAEs "
+                "(Wan/HunyuanVideo) it can also tile across frames to keep long clips off the host-memory "
+                "spill, and pixel-space VAEs (z-image) skip tiling entirely. Drop-in replacement "
                 f"for VAE Decode. Detected GPU: {rdna_arch.summary()}."
             ),
             inputs=[
@@ -243,6 +253,18 @@ class RDNAVAEDecodeTiled(io.ComfyNode):
                     tooltip=("Pixel overlap between tiles. Default 32 (vs core's 64) -> fewer "
                              "redrawn border pixels. Auto-clamped to tile_size//4."),
                 ),
+                io.Int.Input(
+                    "temporal_tile", default=0, min=0, max=4096, step=1, advanced=True,
+                    tooltip=("VIDEO VAEs only (Wan/HunyuanVideo). Frames per temporal chunk, in "
+                             "LATENT frames. 0 = auto (whole clip for short videos, chunked above "
+                             f"~{_TEMPORAL_AUTO_THRESHOLD} latent frames). Set >0 to force a chunk "
+                             "size if a long clip OOMs on decode. Ignored for image VAEs."),
+                ),
+                io.Int.Input(
+                    "temporal_overlap", default=1, min=0, max=64, step=1, advanced=True,
+                    tooltip=("VIDEO VAEs only. Overlap between temporal chunks, in LATENT frames "
+                             "(comfy blends the seam). Only used when temporal tiling is active."),
+                ),
                 io.Boolean.Input("info_log", default=False,
                                advanced=True, tooltip=INFO_LOG_TIP),
             ],
@@ -251,7 +273,7 @@ class RDNAVAEDecodeTiled(io.ComfyNode):
 
     @classmethod
     def execute(cls, samples, vae, mode="auto", tile_size=0, overlap=32,
-                info_log=False) -> io.NodeOutput:
+                temporal_tile=0, temporal_overlap=1, info_log=False) -> io.NodeOutput:
         latent = samples["samples"]
         # Nested-tensor latents (rare): decode the first as core VAEDecode does.
         if getattr(latent, "is_nested", False):
@@ -272,6 +294,15 @@ class RDNAVAEDecodeTiled(io.ComfyNode):
         except Exception:  # noqa: BLE001
             compression = 8
         compression = max(1, compression)
+
+        # --- pixel-space VAE (z-image): decode is a passthrough, never tile --
+        # A spatial compression of 1 means the "VAE" upsamples nothing, so tiling
+        # only adds seams and the grid-snap math is meaningless. Bypass for any mode.
+        if compression <= 1:
+            images = _normal_decode(vae, latent)
+            info_log and print("[RDNA] VAE tiled: pixel-space VAE (compression=1) "
+                               "-> normal decode (no tiling)")
+            return io.NodeOutput(images)
 
         # --- mode: auto -> decide tile-vs-not from corrected estimate -------
         if mode == "auto":
@@ -315,16 +346,33 @@ class RDNAVAEDecodeTiled(io.ComfyNode):
         tile_lat = max(1, tile_px // compression)
         ov_lat = max(0, ov_px // compression)
 
+        # --- temporal (frame) tiling for video VAEs -------------------------
+        # A 5D latent [B, C, T, H, W] is a video VAE. comfy's decode_tiled routes
+        # 3D latents to decode_tiled_3d and blends the temporal seam itself, so we
+        # only have to choose a chunk size (in LATENT frames). Default keeps the
+        # whole clip in one pass (current behaviour) and only chunks long clips.
+        decode_kwargs = dict(tile_x=tile_lat, tile_y=tile_lat, overlap=ov_lat)
+        tile_t_used = None
+        if latent.ndim == 5:
+            n_frames = int(latent.shape[2])
+            if temporal_tile and temporal_tile > 0:
+                tile_t_used = int(temporal_tile)
+            elif n_frames > _TEMPORAL_AUTO_THRESHOLD:
+                tile_t_used = _TEMPORAL_AUTO_TILE
+            if tile_t_used is not None:
+                decode_kwargs["tile_t"] = tile_t_used
+                decode_kwargs["overlap_t"] = max(0, int(temporal_overlap))
+
         # --- decode (single large-tile pass) with robust fallback -----------
         try:
-            images = vae.decode_tiled(
-                latent, tile_x=tile_lat, tile_y=tile_lat, overlap=ov_lat
-            )
+            images = vae.decode_tiled(latent, **decode_kwargs)
             if len(images.shape) == 5:  # combine batches (video VAEs)
                 images = images.reshape(-1, images.shape[-3], images.shape[-2], images.shape[-1])
+            tmsg = (f" tile_t={tile_t_used} overlap_t={decode_kwargs.get('overlap_t')}"
+                    if tile_t_used is not None else "")
             info_log and print(f"[RDNA] VAE tiled: mode={mode} tile={tile_px}px "
                   f"(latent {tile_lat}) overlap={ov_px}px (latent {ov_lat}) "
-                  f"compression={compression} src={src}")
+                  f"compression={compression} src={src}{tmsg}")
             return io.NodeOutput(images)
         except Exception as e:  # noqa: BLE001
             # Anything goes wrong in the comfy-internal tiled path -> degrade

@@ -154,3 +154,19 @@ Drop **RDNA Status / Verify** into any workflow and run it. It prints your detec
 green `OK` when the expected performance paths are engaged, or `WARN:` lines for silent fallbacks
 (BLAS backend overrides, missing AOTriton images, TunableOp/MIOpen mismatches). Restart ComfyUI
 after editing the pack.
+
+## Acknowledgments
+
+This pack builds on the work of others. Implementations and defaults here are independent and
+arch-tuned for RDNA; the credits below cover the ideas and wiring drawn on.
+
+- **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** — the framework these nodes extend. The
+  loader presets derive their wiring (CLIP types, VAE, dtype) from ComfyUI's example workflows, and
+  the nodes build on its V3 API, `set_torch_compile_wrapper`, tiled `VAE.decode_tiled`, and the
+  `optimized_attention_override` path.
+- **[`iGavroche/rocm-ninodes`](https://github.com/iGavroche/rocm-ninodes)** — an AMD/ROCm ComfyUI
+  node pack (primarily tuned for gfx1151 / Strix Halo) whose VAE work informed two ideas in **RDNA
+  VAE Decode (Tiled)**: temporal (frame) tiling for video VAEs, so long Wan/HunyuanVideo clips tile
+  across frames instead of spilling the whole sequence to host memory (here via ComfyUI's native
+  `decode_tiled` temporal support); and a pixel-space passthrough that skips tiling for pixel-space
+  VAEs (e.g. z-image), where the decode is a passthrough and tiling only adds seams.
