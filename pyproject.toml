@@ -1,5 +1,5 @@
 [project]
-name = "comfyui_rdna"
+name = "comfy-rocm-optimized-nodes"
 description = "Arch-aware performance and verification nodes for AMD RDNA GPUs on ROCm (RDNA2/3/3.5/4). Adapts torch.compile, attention, hipBLASLt and fp8 defaults to the detected gfx arch; ships one-node loader presets and a tiled VAE decode."
 version = "1.0.0"
 license = { file = "LICENSE" }
@@ -13,5 +13,5 @@ Repository = "https://github.com/crashingalexsan/Comfy-ROCm-Optimized-Nodes"
 [tool.comfy]
 # Verify this matches your Comfy Registry publisher id (https://registry.comfy.org) before `comfy node publish`
 PublisherId = "crashingalexsan"
-DisplayName = "ComfyUI RDNA"
+DisplayName = "Comfy ROCm Optimized Nodes"
 Icon = ""
