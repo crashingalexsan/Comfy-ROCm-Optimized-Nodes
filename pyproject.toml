@@ -8,7 +8,7 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.urls]
-Repository = "https://github.com/crashingalexsan/comfyui_rdna"
+Repository = "https://github.com/crashingalexsan/Comfy-ROCm-Optimized-Nodes"
 
 [tool.comfy]
 # Verify this matches your Comfy Registry publisher id (https://registry.comfy.org) before `comfy node publish`
