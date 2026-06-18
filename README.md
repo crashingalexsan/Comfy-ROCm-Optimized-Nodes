@@ -13,10 +13,10 @@ architecture and can be adjusted per workflow.
 
 1. Drop this folder into `ComfyUI/custom_nodes/` and restart ComfyUI. Nodes appear under the
    **RDNA** category.
-2. *(Optional, recommended on Windows ROCm)* install the flash-attn / SageAttention wheels:
-   `python -m pip install -r requirements-rocm-windows.txt`.
-3. **Launch without `--enable-dynamic-vram`** — the `comfy_aimdo` VBAR allocator segfaults and
-   slows `torch.compile` on this stack. Recommended perf flags: `--use-flash-attention
+2. Make sure **flash-attn**, **Triton**, and **SageAttention** are already installed in your
+   environment.
+3. **Launch without `--enable-dynamic-vram`** — the `comfy_aimdo` VBAR allocator (experimental)
+   segfaults and slows `torch.compile` on this stack. Recommended perf flags: `--use-flash-attention
    --fast fp16_accumulation --bf16-vae`, with `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`.
 
 ## Arch awareness
