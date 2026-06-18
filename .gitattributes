@@ -1,0 +1,6 @@
+# Normalize line endings: store text as LF in the repo, check out native locally.
+* text=auto eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.md text eol=lf
+*.toml text eol=lf

@@ -1,0 +1,18 @@
+[project]
+name = "comfyui_rdna"
+description = "Arch-aware performance and verification nodes for AMD RDNA GPUs on ROCm (RDNA2/3/3.5/4). Adapts torch.compile, attention, hipBLASLt and fp8 defaults to the detected gfx arch; ships one-node loader presets and a tiled VAE decode."
+version = "1.0.0"
+license = { file = "LICENSE" }
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.urls]
+# TODO: update to your repository URL before publishing
+Repository = "https://github.com/USERNAME/comfyui_rdna"
+
+[tool.comfy]
+# TODO: set to your Comfy Registry publisher id (https://registry.comfy.org) before `comfy node publish`
+PublisherId = ""
+DisplayName = "ComfyUI RDNA"
+Icon = ""
