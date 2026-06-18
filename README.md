@@ -18,6 +18,8 @@ architecture and can be adjusted per workflow.
 3. **Launch without `--enable-dynamic-vram`** — the `comfy_aimdo` VBAR allocator (experimental)
    segfaults and slows `torch.compile` on this stack. Recommended perf flags: `--use-flash-attention
    --fast fp16_accumulation --bf16-vae`, with `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`.
+   (On RDNA, `--fast fp16_accumulation` is an fp16-first *dtype* choice, not a GEMM speedup — see
+   Performance notes below.)
 
 ## Arch awareness
 
@@ -129,10 +131,14 @@ keeps the launch-time `--use-*-attention` global.
 - **Compute precision (fp16 / bf16 / fp32):** the loaders' `weight_dtype` also forces the UNet *compute*
   dtype, not only an fp8 cast — it goes through comfy's `model_options['dtype']`, which comfy honors
   directly (`sd.py:1853`/`1997`) over its own auto-pick. On AMD that auto-pick is order-based and is
-  *already* fp16-first when you launch with `--fast fp16_accumulation` (it flips comfy's `PRIORITIZE_FP16`),
-  so this is an **opt-in per-model override**, not a default change: force `fp16`/`bf16` to override
-  comfy's choice for one model, or `fp32` to debug NaNs. Caveats: forcing `fp16` on a bf16-trained DiT
-  can overflow/NaN, and `fp32` is slow and VRAM-heavy. Leave `default` unless you need to override.
+  *already* fp16-first when you launch with `--fast fp16_accumulation`. Note that on RDNA WMMA that flag
+  is **throughput-neutral** — fp16 and fp32 accumulate run at the same rate (unlike NVIDIA consumer
+  tensor cores, where fp32-accumulate is half-rate). Its only effect here is flipping comfy's
+  `PRIORITIZE_FP16` (fp16 picked over bf16 as the compute dtype) — a dtype choice, not a GEMM speedup,
+  and one that can overflow/noise on some models. So this is an **opt-in per-model override**, not a
+  default change: force `fp16`/`bf16` to override comfy's choice for one model, or `fp32` to debug NaNs.
+  Caveats: forcing `fp16` on a bf16-trained DiT can overflow/NaN, and `fp32` is slow and VRAM-heavy.
+  Leave `default` unless you need to override.
 - **Attention:** `flash` is a good default for image models. SageAttention targets very long
   sequences (≫ 4096 tokens) and is lossy (quantized), so it isn't worth enabling for typical image
   models; switch per-model with the `attention` input if you want to compare options.
