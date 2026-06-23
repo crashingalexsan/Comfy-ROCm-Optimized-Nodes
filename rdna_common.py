@@ -2,7 +2,7 @@
 Shared optimization helpers for the comfyui_rdna pack (RDNA2/3/3.5/4 on ROCm).
 
 The heavy lifting (TunableOp hipBLASLt GEMM tuning, MIOpen conv tuning, attention
-backend, fp16 accumulation, bf16 VAE, the HIP allocator) is configured once at
+backend, bf16 VAE, the HIP allocator) is configured once at
 process launch and can't be toggled from a node after torch initializes. What a
 *node* can add per workflow is:
 
@@ -201,3 +201,49 @@ def optimize_vae(vae, compile_sel="off", channels_last=False) -> list[str]:
         fsm._rdna_compiled = True
         notes.append(f"torch.compile VAE {backend}{('/' + mode) if mode else ''}")
     return notes
+
+
+# --- VAE precision (compute dtype) override ---------------------------------------------------
+# VAEs have NO fp8 path (every VAE's working_dtypes is a subset of {fp16, bf16, fp32}), so this is a
+# compute-dtype override, not an fp8 weight mode. comfy.sd.VAE picks the run dtype at load (honoring
+# --bf16-vae); this lets a node force it per-VAE without a global relaunch.
+VAE_PRECISION_CHOICES = ["default", "fp16", "bf16", "fp32"]
+_VAE_DTYPE_MAP = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}
+VAE_PRECISION_TIP = (
+    "VAE decode/encode dtype. 'default' = comfy's pick (honors --bf16-vae). fp16/bf16/fp32 force it "
+    "for this VAE only: bf16 is usually fastest on RDNA; fp32 fixes a VAE that NaNs/artifacts in "
+    "lower precision; fp16 only if the VAE supports it. Kept at default if the VAE doesn't support "
+    "the chosen dtype. fp8 does not apply to VAEs."
+)
+
+
+def _dtype_name(d) -> str:
+    return str(d).rsplit(".", 1)[-1] if d is not None else "?"
+
+
+def apply_vae_precision(vae, precision="default", where="VAE"):
+    """Re-cast a loaded VAE's run dtype to fp16/bf16/fp32, validated against vae.working_dtypes.
+    'default' / unknown / unsupported -> no change. Returns a one-line note (for logging) or None.
+
+    comfy stores the VAE run dtype in vae.vae_dtype and casts vae.first_stage_model to it at load
+    (sd.py:925-926); we mirror that. working_dtypes is the set the VAE math supports - forcing an
+    unsupported dtype would break/NaN, so we refuse it and keep the current dtype."""
+    if vae is None or precision in (None, "default") or precision not in _VAE_DTYPE_MAP:
+        return None
+    target = _VAE_DTYPE_MAP[precision]
+    cur = getattr(vae, "vae_dtype", None)
+    if cur == target:
+        return None
+    working = getattr(vae, "working_dtypes", None)
+    if working and target not in working:
+        return (f"vae_precision {precision} unsupported by this VAE "
+                f"(allows {'/'.join(_dtype_name(d) for d in working)}) - kept {_dtype_name(cur)}")
+    fsm = getattr(vae, "first_stage_model", None)
+    if fsm is None:
+        return None
+    try:
+        fsm.to(target)
+        vae.vae_dtype = target
+    except Exception as e:  # noqa: BLE001
+        return f"vae_precision cast to {precision} failed: {e}"
+    return f"vae_dtype {_dtype_name(cur)} -> {precision}"

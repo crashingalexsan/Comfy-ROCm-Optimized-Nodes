@@ -50,7 +50,12 @@ import torch
 from comfy_api.latest import io
 
 from . import rdna_arch
-from .rdna_common import INFO_LOG_TIP
+from .rdna_common import (
+    INFO_LOG_TIP,
+    VAE_PRECISION_CHOICES,
+    VAE_PRECISION_TIP,
+    apply_vae_precision,
+)
 
 # ---------------------------------------------------------------------------
 # Per-architecture / per-VRAM tile-size table (pixel units, single-pass).
@@ -255,16 +260,18 @@ class RDNAVAEDecodeTiled(io.ComfyNode):
                 ),
                 io.Int.Input(
                     "temporal_tile", default=0, min=0, max=4096, step=1, advanced=True,
-                    tooltip=("VIDEO VAEs only (Wan/HunyuanVideo). Frames per temporal chunk, in "
+                    tooltip=("Video VAEs only (Wan/HunyuanVideo). Frames per temporal chunk, in "
                              "LATENT frames. 0 = auto (whole clip for short videos, chunked above "
                              f"~{_TEMPORAL_AUTO_THRESHOLD} latent frames). Set >0 to force a chunk "
                              "size if a long clip OOMs on decode. Ignored for image VAEs."),
                 ),
                 io.Int.Input(
                     "temporal_overlap", default=1, min=0, max=64, step=1, advanced=True,
-                    tooltip=("VIDEO VAEs only. Overlap between temporal chunks, in LATENT frames "
+                    tooltip=("Video VAEs only. Overlap between temporal chunks, in LATENT frames "
                              "(comfy blends the seam). Only used when temporal tiling is active."),
                 ),
+                io.Combo.Input("vae_precision", options=VAE_PRECISION_CHOICES, default="default",
+                               advanced=True, tooltip=VAE_PRECISION_TIP),
                 io.Boolean.Input("info_log", default=False,
                                advanced=True, tooltip=INFO_LOG_TIP),
             ],
@@ -273,8 +280,11 @@ class RDNAVAEDecodeTiled(io.ComfyNode):
 
     @classmethod
     def execute(cls, samples, vae, mode="auto", tile_size=0, overlap=32,
-                temporal_tile=0, temporal_overlap=1, info_log=False) -> io.NodeOutput:
+                temporal_tile=0, temporal_overlap=1, vae_precision="default", info_log=False) -> io.NodeOutput:
         latent = samples["samples"]
+        vnote = apply_vae_precision(vae, vae_precision, where="VAE tiled")
+        if vnote and info_log:
+            print(f"[RDNA] VAE tiled: {vnote}")
         # Nested-tensor latents (rare): decode the first as core VAEDecode does.
         if getattr(latent, "is_nested", False):
             try:

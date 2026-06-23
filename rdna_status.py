@@ -285,15 +285,8 @@ def build_report(model=None) -> str:
 
     # ---- Precision / allocator ----
     head("Precision & allocator")
-    bk = torch.backends.cuda.matmul
     L.append(f"  prefer_hipblaslt env  : {env('TORCH_BLAS_PREFER_HIPBLASLT', '<unset>')}")
     L.append(f"  float32 matmul prec   : {torch.get_float32_matmul_precision()}")
-    fp16acc = getattr(bk, 'allow_fp16_accumulation', '<n/a>')
-    L.append(f"  fp16 accumulation     : {fp16acc}")
-    if fp16acc is True and arch["wmma"]:
-        L.append("  note                  : on RDNA WMMA this is throughput-neutral (fp16 and fp32 "
-                 "accumulate run at the same rate, unlike NVIDIA); --fast fp16_accumulation only flips "
-                 "comfy's fp16-first dtype pick (PRIORITIZE_FP16), which can overflow/noise on some models.")
     L.append(f"  HIP alloc conf        : {env('PYTORCH_HIP_ALLOC_CONF', '<unset>')}")
     if "expandable_segments:True" not in (env("PYTORCH_HIP_ALLOC_CONF") or ""):
         warn.append("expandable_segments:True not set in PYTORCH_HIP_ALLOC_CONF (helps fragmentation/OOM).")

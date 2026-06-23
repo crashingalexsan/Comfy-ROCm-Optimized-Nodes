@@ -4,8 +4,11 @@ Each module wires a model family's stock loaders (UNet/checkpoint + CLIP(s) + VA
 pre-optimized RDNA defaults, reusing the shared helpers from ``..rdna_loaders``.
 """
 from .anima import RDNAAnimaLoader
+from .chroma import RDNAChromaLoader
+from .cosmos import RDNACosmosLoader
 from .flux import RDNAFluxLoader
 from .flux2 import RDNAFlux2Loader
+from .hidream import RDNAHiDreamLoader
 from .hunyuanvideo import RDNAHunyuanVideoLoader
 from .qwen import RDNAQwenImageLoader
 from .sd35 import RDNASD35Loader
@@ -21,6 +24,9 @@ PRESET_NODES = [
     RDNAFlux2Loader,
     RDNAQwenImageLoader,
     RDNASD35Loader,
+    RDNAHiDreamLoader,
+    RDNAChromaLoader,
+    RDNACosmosLoader,
     RDNAWanLoader,
     RDNAZImageLoader,
     RDNAHunyuanVideoLoader,

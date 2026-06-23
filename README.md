@@ -17,9 +17,7 @@ architecture and can be adjusted per workflow.
    environment.
 3. **Launch without `--enable-dynamic-vram`** — the `comfy_aimdo` VBAR allocator (experimental)
    segfaults and slows `torch.compile` on this stack. Recommended perf flags: `--use-flash-attention
-   --fast fp16_accumulation --bf16-vae`, with `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`.
-   (On RDNA, `--fast fp16_accumulation` is an fp16-first *dtype* choice, not a GEMM speedup — see
-   Performance notes below.)
+   --bf16-vae`, with `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`.
 
 ## Arch awareness
 
@@ -35,6 +33,26 @@ hipBLASLt status mirrors PyTorch's arch lists: only **RDNA4 + CDNA** default to 
 silently falls back to rocBLAS. `compile` defaults to `inductor` where there are WMMA matrix
 cores, and `off` on RDNA2/older where Triton support is spottier. Drop in **RDNA Status / Verify**
 to see your detected arch and any silent fallbacks.
+
+## Optimizations by RDNA family
+
+How each arch-adaptive **node** default resolves per family — the pack reads `gcnArchName` at load
+and picks these; all are overridable per node. (Hardware capabilities are in **Arch awareness**
+above; launch-time env vars in the table below.)
+
+| family (gfx) | `torch.compile` | `attention` (flash) | fp8 `weight_dtype` |
+|---|---|---|---|
+| RDNA2 (`gfx103x`) | **off** — Triton/flash spotty | spotty | VRAM-only cast |
+| RDNA3 (`gfx110x`) | **inductor** | **Triton** flash | VRAM-only cast; `_fast` ≡ `_e4m3fn` |
+| RDNA3.5 (`gfx115x`) | **inductor** | **Triton** flash | VRAM-only cast; `_fast` ≡ `_e4m3fn` |
+| RDNA4 (`gfx120x`) | **inductor** | **CK** flash | fp8 matmul (`_scaled_mm`) |
+
+- **`compile`** is `inductor` only where there are WMMA matrix cores (RDNA3/3.5/4); picking any fp8
+  `weight_dtype` then auto-corrects it to `inductor (max-autotune-no-cudagraphs)`.
+- **fp8** native *matmul* is RDNA4-only; elsewhere the `fp8_*` dtypes are a VRAM-only weight cast
+  (stored fp8, upcast to bf16/fp16 to run), so `fp8_e4m3fn_fast` ≡ `fp8_e4m3fn` there.
+- **hipBLASLt** GEMM is the default backend on RDNA4, opt-in on RDNA3/3.5, unsupported on RDNA2 (set
+  at launch — see the env table; live state in **RDNA Status**). Single source of truth: `rdna_arch.py`.
 
 ## Recommended environment variables (per arch family)
 
@@ -84,14 +102,17 @@ Why the per-arch differences:
 | **RDNA Optimize (Model)** | `torch.compile` + channels_last + matmul precision + per-model attention backend select, on any MODEL. Insert between loader and sampler. |
 | **RDNA Optimize (VAE)** | Experimental channels_last / compile for a VAE. |
 | **RDNA VAE Decode (Tiled)** | VRAM/arch-aware single-pass tiled decode that avoids the host-memory spill of a full decode. Drop-in for VAE Decode. |
-| **RDNA Load Checkpoint** | Generic — any unified checkpoint (SD1.5 / SDXL / SD3 / Pony / Illustrious / …) → MODEL, CLIP, VAE. |
-| **RDNA Load Diffusion Model** | Generic — any UNet/DiT from `diffusion_models` → MODEL (+ weight/compute dtype: fp8 / fp16 / bf16 / fp32). Pair with stock CLIP/VAE loaders. |
-| **RDNA SDXL Loader** | Preset: SDXL/Pony/Illustrious checkpoint + clip-skip (−2 anime default). |
+| **RDNA Load Checkpoint** | Generic — any unified checkpoint (SD1.5 / SDXL / SD3 / Pony / Illustrious / …) → MODEL, CLIP, VAE (+ weight/compute dtype: fp16 / bf16 / fp32 / fp8 weight-cast). |
+| **RDNA Load Diffusion Model** | Generic — any UNet/DiT from `diffusion_models` → MODEL (+ weight/compute dtype: fp8 / fp8-fast / fp16 / bf16 / fp32). Pair with stock CLIP/VAE loaders. |
+| **RDNA SDXL Loader** | Preset: SDXL/Pony/Illustrious checkpoint + clip-skip (−2 anime default) + weight/compute dtype. |
 | **RDNA Anima Loader** | Preset: waiANIMA UNet + Qwen3 CLIP + Qwen VAE. |
 | **RDNA Flux Loader** | Preset: Flux.1 Dev + dual CLIP (t5xxl+clip_l) + ae VAE; fp8-fast default. |
 | **RDNA Flux.2 Loader** | Preset: Flux.2 Dev + single Flux.2 CLIP + VAE; fp8-fast default. |
 | **RDNA Qwen-Image Loader** | Preset: Qwen-Image UNet + Qwen CLIP + Qwen VAE. |
 | **RDNA SD3.5 Loader** | Preset: SD3.5 MMDiT + triple CLIP (clip_g+clip_l+t5xxl) + VAE. |
+| **RDNA HiDream Loader** | Preset: HiDream-I1 DiT + quad CLIP (clip-l + clip-g + t5xxl + llama) + VAE. |
+| **RDNA Chroma Loader** | Preset: Chroma DiT + single t5xxl CLIP (no clip-l) + Flux VAE. |
+| **RDNA Cosmos Loader** | Preset: Cosmos Predict2 image/video DiT + old-t5xxl CLIP + Cosmos VAE. |
 | **RDNA Wan 2.2 Loader** | Preset: Wan 2.2 video — dual UNet (high/low-noise) → two MODEL outputs + umt5 CLIP + Wan VAE. |
 | **RDNA Z-Image Loader** | Preset: Z-Image (Base + Turbo) + Lumina2 CLIP + ae VAE. |
 | **RDNA HunyuanVideo Loader** | Preset: HunyuanVideo UNet + dual CLIP (llava-llama3 + clip_l) + VAE. |
@@ -118,32 +139,39 @@ keeps the launch-time `--use-*-attention` global.
   lever is the loader `weight_dtype`: **`fp8_e4m3fn_fast`** engages fp8 `_scaled_mm` (plain
   `fp8_e4m3fn` is VRAM-only / bf16 compute). On RDNA4 it can speed up large DiT GEMMs but tends to
   **lose on small (SDXL-sized) linears** (per-call quant overhead outweighs the matmul saving), and it
-  is lossy. **`fp8_e4m3fn_fast` is opt-in, not the default** — it ⚠️ **hangs when combined with
-  `torch.compile`** on ROCm (inductor stalls tracing the fp8 `QuantizedTensor`), and bf16+compile
-  generally beats fp8-eager anyway, since compile is the bigger lever and the two can't stack. So the
-  **image DiT presets default to `default`** (comfy auto-picks fp16/bf16, which `--fast fp16_accumulation`
-  already makes fp16-first) so compile works out of the box; pick `fp8_e4m3fn_fast` **with compile off**
-  when you're VRAM-bound (large DiTs on ≤16 GB).
+  is lossy. **`fp8_e4m3fn_fast` is opt-in, not the default.** Any fp8 `weight_dtype` expands the
+  `torch.compile` graph (extra quant / cast ops), and the cudagraph compile modes break on that
+  exploded graph — a general `torch.compile` behavior, not platform-specific — so the only safe compile
+  choice for fp8 is **`inductor (max-autotune-no-cudagraphs)`** (autotune, no cudagraph capture). The
+  loaders **auto-correct the `compile` widget to that mode the moment you select any fp8 `weight_dtype`**
+  (`fp8_e4m3fn`, `fp8_e4m3fn_fast`, or `fp8_e5m2`), so fp8 and compile stack (at the cost of a longer
+  first compile); you just can't pair fp8 with a conflicting compile mode. The **image DiT presets still
+  default `weight_dtype` to `default`** (comfy auto-picks fp16/bf16); switch to `fp8_e4m3fn_fast` when
+  you're VRAM-bound (large DiTs on ≤16 GB), with or without compile.
   **HunyuanVideo keeps `fp8_e4m3fn_fast`** (its compile already defaults off, and a 13B video model
   needs fp8 to fit). **Qwen-Image and Wan keep `default`**: their stock checkpoints are *scaled* fp8,
   which comfy runs as mixed/quant ops with the baked scales (fast + accurate) — forcing naive
   `fp8_e4m3fn_fast` there only discards the scales. **RDNA Status** shows the live `fp8 compute` state.
 - **Compute precision (fp16 / bf16 / fp32):** the loaders' `weight_dtype` also forces the UNet *compute*
   dtype, not only an fp8 cast — it goes through comfy's `model_options['dtype']`, which comfy honors
-  directly (`sd.py:1853`/`1997`) over its own auto-pick. On AMD that auto-pick is order-based and is
-  *already* fp16-first when you launch with `--fast fp16_accumulation`. Note that on RDNA WMMA that flag
-  is **throughput-neutral** — fp16 and fp32 accumulate run at the same rate (unlike NVIDIA consumer
-  tensor cores, where fp32-accumulate is half-rate). Its only effect here is flipping comfy's
-  `PRIORITIZE_FP16` (fp16 picked over bf16 as the compute dtype) — a dtype choice, not a GEMM speedup,
-  and one that can overflow/noise on some models. So this is an **opt-in per-model override**, not a
-  default change: force `fp16`/`bf16` to override comfy's choice for one model, or `fp32` to debug NaNs.
+  directly (`sd.py:1853`/`1997`) over its own auto-pick. On AMD that auto-pick is order-based. So this
+  is an **opt-in per-model override**, not a default change: force `fp16`/`bf16` to override comfy's
+  choice for one model, or `fp32` to debug NaNs. The `weight_dtype` input is on every loader — the
+  DiT loaders (**RDNA Load Diffusion Model** + presets) expose the full list including `fp8_e4m3fn_fast`
+  (fp8 matmul), while the unified-checkpoint loaders (**RDNA Load Checkpoint**, **RDNA SDXL Loader**)
+  expose `fp16 / bf16 / fp32 / fp8_e4m3fn / fp8_e5m2` only — comfy's checkpoint path honors the dtype
+  cast but can't enable fp8 matmul, so the `_fast` variant is omitted there (fp8 = VRAM cast only).
   Caveats: forcing `fp16` on a bf16-trained DiT can overflow/NaN, and `fp32` is slow and VRAM-heavy.
   Leave `default` unless you need to override.
 - **Attention:** `flash` is a good default for image models. SageAttention targets very long
   sequences (≫ 4096 tokens) and is lossy (quantized), so it isn't worth enabling for typical image
   models; switch per-model with the `attention` input if you want to compare options.
 - **VAE decode:** keep `--bf16-vae`, and route decode through **RDNA VAE Decode (Tiled)** to avoid the
-  host-memory spill of a full decode (which can be slower than tiling on limited-VRAM cards).
+  host-memory spill of a full decode (which can be slower than tiling on limited-VRAM cards). A
+  `vae_precision` input (on the VAE nodes **and** every loader/preset that outputs a VAE) overrides the
+  VAE's run dtype per-workflow: `default` keeps comfy's pick (honors `--bf16-vae`); force `fp32` for a
+  VAE that NaNs/artifacts in lower precision, or `bf16`/`fp16` for speed. It's validated against the
+  VAE's supported dtypes and kept at `default` if unsupported — there's no fp8 (VAEs have no fp8 path).
 - **GEMM/conv tuning** (hipBLASLt/TunableOp + MIOpen) is configured at launch, not by a node. The
   KSampler needs nothing added: comfy already batches cond+uncond into one model call and skips
   uncond at cfg = 1, so sampling speed comes from the model node + the launch-time tuning.

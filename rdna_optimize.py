@@ -10,6 +10,9 @@ from .rdna_common import (
     DYNAMIC_CHOICES,
     INFO_LOG_TIP,
     MATMUL_CHOICES,
+    VAE_PRECISION_CHOICES,
+    VAE_PRECISION_TIP,
+    apply_vae_precision,
     optimize_model,
     optimize_vae,
 )
@@ -17,8 +20,10 @@ from .rdna_common import (
 _COMPILE_TIP = (
     "torch.compile backend/mode. 'reduce-overhead' adds HIP graphs (fragile on ROCm); "
     "'max-autotune' is slow to compile; first run per shape pays the compile cost. Requires "
-    "launching WITHOUT --enable-dynamic-vram. WARNING: compile + an fp8_e4m3fn_fast model HANG "
-    "together on ROCm (inductor stalls tracing the fp8 QuantizedTensor) - use one or the other."
+    "launching WITHOUT --enable-dynamic-vram. For an fp8 model use "
+    "'inductor (max-autotune-no-cudagraphs)' - fp8 expands the compute graph and the cudagraph "
+    "compile modes break on it (a general torch.compile behavior, not platform-specific). The RDNA "
+    "loaders set this when you pick an fp8 weight_dtype; this node has no dtype input, so pick it yourself."
 )
 _DYNAMIC_TIP = "Dynamic shapes. 'off' = one compile per resolution (fastest steady-state)."
 _CHANNELS_TIP = "Experimental NHWC memory format for conv-heavy UNets/VAEs. Enable if it helps."
@@ -87,6 +92,8 @@ class RDNAOptimizeVAE(io.ComfyNode):
                 io.Vae.Input("vae"),
                 io.Combo.Input("compile", options=COMPILE_CHOICES, default="off", tooltip=_COMPILE_TIP),
                 io.Boolean.Input("channels_last", default=False, advanced=True, tooltip=_CHANNELS_TIP),
+                io.Combo.Input("vae_precision", options=VAE_PRECISION_CHOICES, default="default",
+                               advanced=True, tooltip=VAE_PRECISION_TIP),
                 io.Boolean.Input("info_log", default=False,
                                advanced=True, tooltip=INFO_LOG_TIP),
             ],
@@ -94,8 +101,12 @@ class RDNAOptimizeVAE(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, vae, compile, channels_last, info_log=False) -> io.NodeOutput:
-        notes = optimize_vae(vae, compile, channels_last)
+    def execute(cls, vae, compile, channels_last, vae_precision="default", info_log=False) -> io.NodeOutput:
+        notes = []
+        vnote = apply_vae_precision(vae, vae_precision, where="Optimize(VAE)")
+        if vnote:
+            notes.append(vnote)
+        notes += optimize_vae(vae, compile, channels_last)
         if info_log and notes:
             print("[RDNA] Optimize(VAE): " + "; ".join(notes))
         return io.NodeOutput(vae)

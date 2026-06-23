@@ -3,7 +3,7 @@
 Wiring is taken verbatim from the canonical ComfyUI blueprints
 ``blueprints/Text to Video (Wan 2.2).json`` and ``blueprints/Image to Video (Wan 2.2).json``:
 
-  * TWO diffusion UNets - a *high-noise* and a *low-noise* expert
+  * two diffusion UNets - a *high-noise* and a *low-noise* expert
     (e.g. wan2.2_t2v_high_noise_14B_fp8_scaled / ..._low_noise_14B_fp8_scaled).
     Both blueprints load both and route them through separate KSamplerAdvanced
     passes, so this node loads BOTH and outputs two MODELs (high, low).
@@ -78,7 +78,7 @@ class RDNAWanLoader(io.ComfyNode):
 
     @classmethod
     def execute(cls, unet_name, unet_name_low, clip_name, vae_name, weight_dtype,
-                compile, compile_dynamic, channels_last, matmul_precision, optimize_vae,
+                compile, compile_dynamic, channels_last, matmul_precision, optimize_vae, vae_precision="default",
                 attention="default", info_log=False) -> io.NodeOutput:
         dtype_opts = _weight_dtype_options(weight_dtype)
 
@@ -105,7 +105,7 @@ class RDNAWanLoader(io.ComfyNode):
         # Optimize each expert (compile defaults off for video - see module docstring).
         # optimize_vae is shared and applied once (idempotent guard inside optimize_vae).
         model_high = _apply(model_high, vae, compile, compile_dynamic, channels_last,
-                            matmul_precision, optimize_vae, attention, info_log)
+                            matmul_precision, optimize_vae, attention, info_log, vae_precision)
         model_low = _apply(model_low, vae, compile, compile_dynamic, channels_last,
                            matmul_precision, optimize_vae, attention, info_log)
         return io.NodeOutput(model_high, model_low, clip, vae)

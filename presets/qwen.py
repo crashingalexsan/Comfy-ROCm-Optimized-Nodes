@@ -55,7 +55,7 @@ class RDNAQwenImageLoader(io.ComfyNode):
 
     @classmethod
     def execute(cls, unet_name, clip_name, vae_name, weight_dtype,
-                compile, compile_dynamic, channels_last, matmul_precision, optimize_vae,
+                compile, compile_dynamic, channels_last, matmul_precision, optimize_vae, vae_precision="default",
                 attention="default", info_log=False) -> io.NodeOutput:
         unet_path = folder_paths.get_full_path_or_raise("diffusion_models", unet_name)
         model = comfy.sd.load_diffusion_model(unet_path, model_options=_weight_dtype_options(weight_dtype))
@@ -71,5 +71,5 @@ class RDNAQwenImageLoader(io.ComfyNode):
         vae = comfy.sd.VAE(sd=comfy.utils.load_torch_file(vae_path))
 
         model = _apply(model, vae, compile, compile_dynamic, channels_last, matmul_precision,
-                       optimize_vae, attention, info_log)
+                       optimize_vae, attention, info_log, vae_precision)
         return io.NodeOutput(model, clip, vae)

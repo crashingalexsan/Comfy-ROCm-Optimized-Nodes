@@ -15,6 +15,9 @@ from .rdna_common import (
     DYNAMIC_CHOICES,
     INFO_LOG_TIP,
     MATMUL_CHOICES,
+    VAE_PRECISION_CHOICES,
+    VAE_PRECISION_TIP,
+    apply_vae_precision,
     optimize_model,
     optimize_vae,
 )
@@ -25,6 +28,12 @@ from .rdna_common import (
 # comfy/sd.py:1853 + :1997, after which comfy still derives the right manual_cast).
 _WEIGHT_DTYPES = ["default", "fp16", "bf16", "fp32",
                   "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"]
+
+# Same list minus the fp8 matmul variant. comfy reads `fp8_optimizations` only on the
+# diffusion-model path (sd.py:2033); the unified-checkpoint path (load_state_dict_guess_config)
+# honors `dtype` but NOT that flag, so fp8_e4m3fn_fast would silently behave as a weight-only
+# cast there. Checkpoint/SDXL loaders use this list to avoid advertising a no-op.
+_WEIGHT_DTYPES_NO_FAST = ["default", "fp16", "bf16", "fp32", "fp8_e4m3fn", "fp8_e5m2"]
 
 _DTYPE_MAP = {
     "fp16": torch.float16,
@@ -37,10 +46,9 @@ _DTYPE_MAP = {
 # Appended to every weight_dtype tooltip (after the model-specific fp8 text + the fp8 arch note).
 _COMPUTE_DTYPE_NOTE = (
     " Set fp16/bf16/fp32 to FORCE the UNet compute precision instead of a weight cast: comfy "
-    "normally auto-picks it (on AMD that choice is order-based, and already fp16-first when you "
-    "launch with --fast fp16_accumulation), so this only overrides it for this model. Opt-in "
-    "- forcing fp16 on a bf16-trained DiT can overflow/NaN, and fp32 is slow + VRAM-heavy. Leave "
-    "'default' to let comfy choose."
+    "normally auto-picks it (on AMD that choice is order-based), so this only overrides it for "
+    "this model. Opt-in - forcing fp16 on a bf16-trained DiT can overflow/NaN, and fp32 is slow "
+    "+ VRAM-heavy. Leave 'default' to let comfy choose."
 )
 
 
@@ -58,8 +66,10 @@ def _opt_inputs(include_vae_opt: bool = True, compile_default=None) -> list:
     else:
         compile_tip = "torch.compile the UNet. Requires launching WITHOUT --enable-dynamic-vram."
     compile_tip += rdna_arch.compile_arch_note()
-    compile_tip += (" WARNING: compile + weight_dtype fp8_e4m3fn_fast HANG together on ROCm (inductor "
-                    "stalls tracing the fp8 QuantizedTensor) - use one or the other, not both.")
+    compile_tip += (" If you pick any fp8 weight_dtype, compile is auto-corrected to "
+                    "'inductor (max-autotune-no-cudagraphs)' on input change - fp8 expands the compute "
+                    "graph and the cudagraph compile modes break on it (a general torch.compile "
+                    "behavior, not platform-specific).")
     inputs = [
         io.Combo.Input("compile", options=COMPILE_CHOICES, default=cdef, tooltip=compile_tip),
         io.Combo.Input("compile_dynamic", options=DYNAMIC_CHOICES, default="off", advanced=True,
@@ -73,6 +83,8 @@ def _opt_inputs(include_vae_opt: bool = True, compile_default=None) -> list:
     if include_vae_opt:
         inputs.append(io.Boolean.Input("optimize_vae", default=False, advanced=True,
                       tooltip="Also apply channels_last to the VAE decoder/encoder (experimental)."))
+        inputs.append(io.Combo.Input("vae_precision", options=VAE_PRECISION_CHOICES, default="default",
+                      advanced=True, tooltip=VAE_PRECISION_TIP))
     inputs.append(io.Combo.Input("attention", options=ATTENTION_CHOICES, default="default", advanced=True,
                   tooltip="Force the attention backend for this model only ('default' keeps the "
                           "launch-time --use-*-attention global); 'flash'/'sage' need their package "
@@ -84,9 +96,12 @@ def _opt_inputs(include_vae_opt: bool = True, compile_default=None) -> list:
 
 
 def _apply(model, vae, compile, compile_dynamic, channels_last, matmul_precision,
-           optimize_vae_flag, attention="default", info_log=False):
+           optimize_vae_flag, attention="default", info_log=False, vae_precision="default"):
     model, notes = optimize_model(model, compile, compile_dynamic, channels_last,
                                   matmul_precision, attention)
+    vnote = apply_vae_precision(vae, vae_precision, where="Loader VAE")
+    if vnote:
+        notes.append(vnote)
     if optimize_vae_flag:
         notes += optimize_vae(vae, compile_sel="off", channels_last=True)
     if info_log and notes:
@@ -106,11 +121,13 @@ def _weight_dtype_options(weight_dtype: str) -> dict:
     return opts
 
 
-def _weight_dtype_input(default: str, fp8_tooltip: str):
+def _weight_dtype_input(default: str, fp8_tooltip: str, include_fp8_fast: bool = True):
     """Shared weight_dtype / compute-precision combo. `fp8_tooltip` is the model-specific fp8
     guidance; the fp8 per-gfx-family note and the compute-dtype note are appended here so every
-    loader/preset stays consistent."""
-    return io.Combo.Input("weight_dtype", options=_WEIGHT_DTYPES, default=default, advanced=True,
+    loader/preset stays consistent. Set `include_fp8_fast=False` for unified-checkpoint loaders,
+    whose comfy load path can't enable fp8 matmul (so the _fast variant is dropped)."""
+    options = _WEIGHT_DTYPES if include_fp8_fast else _WEIGHT_DTYPES_NO_FAST
+    return io.Combo.Input("weight_dtype", options=options, default=default, advanced=True,
                           tooltip=fp8_tooltip + rdna_arch.fp8_arch_note() + _COMPUTE_DTYPE_NOTE)
 
 
@@ -127,21 +144,31 @@ class RDNACheckpointLoader(io.ComfyNode):
             ),
             inputs=[
                 io.Combo.Input("ckpt_name", options=folder_paths.get_filename_list("checkpoints")),
+                _weight_dtype_input(
+                    default="default",
+                    fp8_tooltip="Weight/compute dtype for the checkpoint's UNet. 'fp8_e4m3fn'/"
+                                "'fp8_e5m2' load weights in fp8 to save VRAM (compute stays bf16/fp16). "
+                                "Note: comfy's unified-checkpoint path can't enable fp8 matmul, so fp8 "
+                                "here is a VRAM cast only - load a DiT via RDNA Load Diffusion Model for "
+                                "fp8_e4m3fn_fast. 'default' keeps the model's own dtype.",
+                    include_fp8_fast=False,
+                ),
                 *_opt_inputs(),
             ],
             outputs=[io.Model.Output("model"), io.Clip.Output("clip"), io.Vae.Output("vae")],
         )
 
     @classmethod
-    def execute(cls, ckpt_name, compile, compile_dynamic, channels_last, matmul_precision,
-                optimize_vae, attention="default", info_log=False) -> io.NodeOutput:
+    def execute(cls, ckpt_name, weight_dtype, compile, compile_dynamic, channels_last, matmul_precision,
+                optimize_vae, vae_precision="default", attention="default", info_log=False) -> io.NodeOutput:
         ckpt_path = folder_paths.get_full_path_or_raise("checkpoints", ckpt_name)
         model, clip, vae = comfy.sd.load_checkpoint_guess_config(
             ckpt_path, output_vae=True, output_clip=True,
             embedding_directory=folder_paths.get_folder_paths("embeddings"),
+            model_options=_weight_dtype_options(weight_dtype),
         )[:3]
         model = _apply(model, vae, compile, compile_dynamic, channels_last, matmul_precision,
-                       optimize_vae, attention, info_log)
+                       optimize_vae, attention, info_log, vae_precision)
         return io.NodeOutput(model, clip, vae)
 
 
