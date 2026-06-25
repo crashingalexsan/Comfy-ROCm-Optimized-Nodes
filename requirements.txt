@@ -1,0 +1,13 @@
+# Optional accelerators for comfyui_rdna on Windows + Python 3.13 + gfx12 (RDNA4)
+# Install from the custom_nodes/comfyui_rdna directory so the relative wheel path resolves:
+#   pip install -r requirements.txt
+#
+# Notes:
+# - The SageAttention wheel below is a local prebuilt for cp313/win_amd64 (native attention + Triton).
+# - triton-windows is pinned < 3.8 for compatibility with this SageAttention build.
+
+# Triton (Windows fork)
+triton-windows<3.8
+
+# SageAttention 2.2.0 — local prebuilt wheel (cp313, win_amd64)
+./attentions/sageattention-2.2.0-cp313-cp313-win_amd64.whl

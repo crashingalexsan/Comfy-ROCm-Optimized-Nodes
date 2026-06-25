@@ -4,3 +4,4 @@
 *.js text eol=lf
 *.md text eol=lf
 *.toml text eol=lf
+*.whl filter=lfs diff=lfs merge=lfs -text
