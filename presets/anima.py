@@ -9,8 +9,7 @@ from comfy_api.latest import io
 from .. import rdna_anima_tokens
 from ..rdna_loaders import _apply, _opt_inputs, _weight_dtype_input, _weight_dtype_options
 
-# Patch core's Anima tokenizer / adapter once at pack import so bucketing (and the env
-# default COMFY_ANIMA_TOKEN_BUCKET) also applies to core CLIPLoader-based Anima workflows.
+# Patched at import so COMFY_ANIMA_TOKEN_BUCKET also applies to core CLIPLoader Anima workflows.
 rdna_anima_tokens.install()
 
 

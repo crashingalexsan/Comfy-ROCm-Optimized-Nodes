@@ -1,9 +1,4 @@
-"""RDNA-optimized loader-preset for Chroma (Flux-Schnell-derived image DiT), split-loading path.
-
-Loads the Chroma DiT + a single t5xxl text encoder (CLIPType.CHROMA - Chroma drops the clip-l
-branch and conditions on t5 only) + the Flux VAE (ae.safetensors), then applies RDNA
-optimizations. Outputs MODEL, CLIP, VAE.
-"""
+"""RDNA loader preset for Chroma (UNet + T5 CLIP + VAE)."""
 from __future__ import annotations
 
 import comfy.sd

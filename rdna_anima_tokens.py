@@ -1,29 +1,9 @@
-"""Anima prompt token bucketing - keeps the text-encoder GEMM shape set finite.
+"""Anima prompt token bucketing.
 
-Anima's Qwen3 / T5 tokenizers do not pad, so every distinct prompt length is a new GEMM
-shape (M = token count) for the 28-layer Qwen3-0.6B encoder and the 6-layer LLM adapter.
-With a shape-keyed autotuner (ROCm TunableOp, MIOpen find, cudnn.benchmark, torch.compile
-without dynamic shapes) that means an unbounded tuning DB / recompile stream: every new
-prompt is a fresh shape. SDXL never has this problem because CLIP pads to 77.
-
-This module rounds both token streams up to a multiple of `bucket` (default 64 => shapes
-64/128/192/256/...). It is output-preserving:
-  * Qwen pads (id 151643) get attention_mask=0 from core's process_tokens, and Qwen3 is
-    causal, so the real-token hidden states are untouched.
-  * T5 pads (id 0) carry weight 0.0 so the adapter rows at those positions are zeroed -
-    exactly what core's zero-pad-to-512 produces - and both pad sets are masked out of the
-    LLM adapter's self/cross attention (core calls the adapter with no masks, so this is
-    the part that needs patching; LLMAdapter.forward already accepts them).
-  Verified on gfx1201 in fp32: padded vs unpadded DiT context differs by ~4e-6 (kernel
-  rounding), pad rows exactly 0, bucket 64 == bucket 128 bitwise.
-
-Everything here is a runtime patch of core (no ComfyUI edits), installed once at pack
-import by install(). Bucket resolution order per CLIP object:
-  1. `clip.tokenizer.rdna_token_bucket` (set by the RDNA Anima Loader's token_bucket input)
-  2. env COMFY_ANIMA_TOKEN_BUCKET (global default, e.g. from start-rocm.bat)
-  3. 0 = off (core behaviour)
-Masks are only passed to the adapter when something is actually padded, so with
-bucketing off the path is byte-identical to core.
+Anima's Qwen3 / T5 tokenizers do not pad, so every prompt length is a new text-encoder GEMM shape and a new
+entry for shape-keyed autotuners (TunableOp, MIOpen find, torch.compile). Both token streams are padded up to a
+multiple of the bucket and the pads are masked out of the LLM adapter, so outputs match unpadded (~4e-6 in fp32).
+Bucket: the RDNA Anima Loader's token_bucket input, else env COMFY_ANIMA_TOKEN_BUCKET, else 0 (off).
 """
 from __future__ import annotations
 
@@ -32,7 +12,11 @@ import os
 
 import torch
 
-_installed = False
+import comfy.conds as conds
+import comfy.ldm.anima.model as am
+import comfy.model_base as mb
+import comfy.text_encoders.anima as anima_mod
+
 _ATTR = "rdna_token_bucket"
 _T5_PAD = 0
 
@@ -50,8 +34,7 @@ def bucket_for(tokenizer) -> int:
 
 
 def set_bucket(clip, bucket) -> None:
-    """Pin a bucket on a CLIP object's tokenizer (survives clip.clone(); the tokenizer is
-    shared by reference). None = follow the env default."""
+    """Pin a bucket on the CLIP tokenizer (shared by clip.clone()). None = follow the env default."""
     tok = getattr(clip, "tokenizer", None)
     if tok is None:
         return
@@ -78,7 +61,6 @@ def _pad_to_bucket(batches, bucket, pad_token, pad_weight):
     return out
 
 
-# ----------------------------------------------------------------------------- patches
 def _patch_tokenizer(anima_mod) -> None:
     cls = anima_mod.AnimaTokenizer
     orig = cls.tokenize_with_weights
@@ -117,8 +99,12 @@ def _patch_dit(am) -> None:
         return out
 
     parent_forward = am.MiniTrainDIT.forward
+    # Chain to the previous forward: conditioning with `qwen35_gated_run` belongs to comfyui-anima-3-8B.
+    prev_forward = cls.forward
 
     def forward(self, x, timesteps, context, **kwargs):
+        if kwargs.get("qwen35_gated_run") is not None:
+            return prev_forward(self, x, timesteps, context, **kwargs)
         t5xxl_ids = kwargs.pop("t5xxl_ids", None)
         source_mask = kwargs.pop("text_source_attention_mask", None)
         target_mask = kwargs.pop("text_target_attention_mask", None)
@@ -138,8 +124,11 @@ def _patch_model_base(mb, conds) -> None:
     if getattr(cls, "_rdna_masked", False):
         return
     base_extra_conds = mb.BaseModel.extra_conds
+    prev_extra_conds = cls.extra_conds
 
     def extra_conds(self, **kwargs):
+        if kwargs.get("qwen35_gated_run") is not None:
+            return prev_extra_conds(self, **kwargs)
         out = base_extra_conds(self, **kwargs)
         cross_attn = kwargs.get("cross_attn", None)
         t5xxl_ids = kwargs.get("t5xxl_ids", None)
@@ -182,24 +171,12 @@ def _patch_model_base(mb, conds) -> None:
 
 
 def install() -> None:
-    """Idempotent. Never raises - a failed patch just leaves core behaviour in place."""
-    global _installed
-    if _installed:
-        return
-    _installed = True
+    """Idempotent. A failed patch leaves core behaviour in place."""
     try:
-        import comfy.conds as conds
-        import comfy.ldm.anima.model as am
-        import comfy.model_base as mb
-        import comfy.text_encoders.anima as anima_mod
-        for name in ("MiniTrainDIT", "Anima", "LLMAdapter"):
-            if not hasattr(am, name):
-                raise RuntimeError(f"core comfy.ldm.anima.model has no {name} - layout changed")
         _patch_dit(am)
         _patch_model_base(mb, conds)
         _patch_tokenizer(anima_mod)
-        b = env_bucket()
-        logging.info(f"[RDNA] Anima token bucketing installed (env default: {b if b else 'off'}; "
-                     "RDNA Anima Loader 'token_bucket' overrides per workflow).")
-    except Exception as e:  # noqa: BLE001 - must never block node registration
+    except AttributeError as e:
         logging.warning(f"[RDNA] Anima token bucketing not installed: {e}")
+        return
+    logging.info(f"[RDNA] Anima token bucketing installed (env default: {env_bucket() or 'off'}).")

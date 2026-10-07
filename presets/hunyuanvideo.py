@@ -1,13 +1,4 @@
-"""RDNA-optimized loader-preset for HunyuanVideo (Tencent's open video diffusion model).
-
-UNETLoader + DualCLIPLoader (type "hunyuan_video" -> comfy.sd.CLIPType.HUNYUAN_VIDEO: the
-llava-llama3 text encoder + clip_l) + VAELoader, then RDNA optimizations. Outputs MODEL,
-CLIP, VAE.
-
-VIDEO / torch.compile caveat (same as Wan): variable frame counts recompile per length and
-HIP graphs are fragile, so ``compile`` DEFAULTS TO "off" here. Opt in only for a pinned
-resolution+length (try compile_dynamic="on").
-"""
+"""RDNA loader preset for HunyuanVideo (UNet + dual CLIP + VAE). Compile defaults off for video."""
 from __future__ import annotations
 
 import comfy.sd
@@ -40,12 +31,8 @@ class RDNAHunyuanVideoLoader(io.ComfyNode):
                 io.Combo.Input("vae_name", options=folder_paths.get_filename_list("vae")),
                 _weight_dtype_input(
                     default="fp8_e4m3fn_fast",
-                    fp8_tooltip="fp8 weight cast for the DiT. Default fp8_e4m3fn_fast = fp8 weights "
-                                "+ fp8 matmul, for a bf16 or plain-fp8 HunyuanVideo DiT (the common "
-                                "official/repacked files). If your DiT is a SCALED-fp8 file, pick "
-                                "'default' instead: its baked scales already drive fp8 matmul, so "
-                                "fp8_e4m3fn_fast would only override the unet dtype. 'fp8_e4m3fn' = "
-                                "weights only.",
+                    fp8_tooltip="fp8_e4m3fn_fast = fp8 weights + fp8 matmul for a bf16 or plain-fp8 DiT. "
+                                "Pick 'default' for scaled-fp8 files (their baked scales already use fp8 matmul).",
                 ),
                 *_opt_inputs(compile_default="off"),
             ],

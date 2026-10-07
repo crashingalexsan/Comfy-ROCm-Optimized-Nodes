@@ -1,10 +1,4 @@
-"""RDNA-optimized loader-preset for Flux.2 Dev.
-
-Wiring from the canonical blueprint ``blueprints/Text to Image (Flux.2 Dev).json``:
-UNETLoader + a SINGLE CLIPLoader (Flux.2 uses one Mistral-based text encoder, type "flux2"
--> comfy.sd.CLIPType.FLUX2, distinct from Flux.1's dual clip_l+t5) + VAELoader, then RDNA
-optimizations. Outputs MODEL, CLIP, VAE.
-"""
+"""RDNA loader preset for Flux.2 Dev (UNet + text encoder + VAE)."""
 from __future__ import annotations
 
 import comfy.sd

@@ -13,11 +13,14 @@ architecture and can be adjusted per workflow.
 
 1. Drop this folder into `ComfyUI/custom_nodes/` and restart ComfyUI. Nodes appear under the
    **RDNA** category.
-2. Make sure **flash-attn**, **Triton**, and **SageAttention** are already installed in your
-   environment.
+2. Optional accelerators: from this folder run `pip install -r requirements.txt`. It installs the
+   RDNA4 SageAttention build (a drop-in `sageattention` wheel with prebuilt gfx1200/gfx1201 kernels,
+   Python 3.10+, Windows + Linux, no Triton needed; experimental) and `triton-windows` for
+   `torch.compile`.
 3. **Launch without `--enable-dynamic-vram`** — the `comfy_aimdo` VBAR allocator (experimental)
-   segfaults and slows `torch.compile` on this stack. Recommended perf flags: `--use-flash-attention
-   --bf16-vae`, with `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`.
+   segfaults and slows `torch.compile` on this stack. Recommended flags: `--use-sage-attention` on
+   RDNA4 (other GPUs keep PyTorch SDPA), plus `--bf16-vae` and
+   `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`.
 
 ## Arch awareness
 
@@ -28,31 +31,27 @@ architecture and can be adjusted per workflow.
 | RDNA3.5 | 1150–1153 | yes | no | opt-in (can fall back) | **inductor** |
 | RDNA4 | 1200/1201 | yes | **yes** | **default** | **inductor** |
 
-hipBLASLt status mirrors PyTorch's arch lists: only **RDNA4 + CDNA** default to hipBLASLt,
-**RDNA3/3.5** are opt-in (rocBLAS stays the default), and on **RDNA2** forcing it warns and
-silently falls back to rocBLAS. `compile` defaults to `inductor` where there are WMMA matrix
-cores, and `off` on RDNA2/older where Triton support is spottier. Drop in **RDNA Status / Verify**
-to see your detected arch and any silent fallbacks.
+hipBLASLt status mirrors PyTorch's arch lists; on **RDNA2** forcing it warns and silently falls back
+to rocBLAS. **RDNA Status / Verify** shows the detected arch and any silent fallbacks.
 
 ## Optimizations by RDNA family
 
-How each arch-adaptive **node** default resolves per family — the pack reads `gcnArchName` at load
-and picks these; all are overridable per node. (Hardware capabilities are in **Arch awareness**
-above; launch-time env vars in the table below.)
+How the arch-adaptive node defaults resolve per family; all are overridable per node.
 
-| family (gfx) | `torch.compile` | `attention` (flash) | fp8 `weight_dtype` |
+| family (gfx) | `torch.compile` | attention | fp8 `weight_dtype` |
 |---|---|---|---|
-| RDNA2 (`gfx103x`) | **off** — Triton/flash spotty | spotty | VRAM-only cast |
-| RDNA3 (`gfx110x`) | **inductor** | **Triton** flash | VRAM-only cast; `_fast` ≡ `_e4m3fn` |
-| RDNA3.5 (`gfx115x`) | **inductor** | **Triton** flash | VRAM-only cast; `_fast` ≡ `_e4m3fn` |
-| RDNA4 (`gfx120x`) | **inductor** | **CK** flash | fp8 matmul (`_scaled_mm`) |
+| RDNA2 (`gfx103x`) | **off** — Triton spotty | pytorch (SDPA) | VRAM-only cast |
+| RDNA3 (`gfx110x`) | **inductor** | pytorch (SDPA) | VRAM-only cast; `_fast` ≡ `_e4m3fn` |
+| RDNA3.5 (`gfx115x`) | **inductor** | pytorch (SDPA) | VRAM-only cast; `_fast` ≡ `_e4m3fn` |
+| RDNA4 (`gfx120x`) | **inductor** | **sage** (RDNA4 build) | fp8 matmul (`_scaled_mm`) |
 
 - **`compile`** is `inductor` only where there are WMMA matrix cores (RDNA3/3.5/4); picking any fp8
-  `weight_dtype` then auto-corrects it to `inductor (max-autotune-no-cudagraphs)`.
+  `weight_dtype` then auto-corrects it to `inductor (max-autotune-no-cudagraphs)`, since the cudagraph
+  compile modes break on the expanded fp8 graph.
 - **fp8** native *matmul* is RDNA4-only; elsewhere the `fp8_*` dtypes are a VRAM-only weight cast
   (stored fp8, upcast to bf16/fp16 to run), so `fp8_e4m3fn_fast` ≡ `fp8_e4m3fn` there.
-- **hipBLASLt** GEMM is the default backend on RDNA4, opt-in on RDNA3/3.5, unsupported on RDNA2 (set
-  at launch — see the env table; live state in **RDNA Status**). Single source of truth: `rdna_arch.py`.
+- On RDNA4, comfy-kitchen's fp8 GEMMs are routed to hipBLASLt (native fp8, faster on MLP-shaped GEMMs,
+  TunableOp-tunable) instead of kitchen's WMMA kernel.
 
 ## Recommended environment variables (per arch family)
 
@@ -77,19 +76,15 @@ same as the cell to its left. *Tune mode* additionally sets `PYTORCH_TUNABLEOP_T
 | **ROCm / attention / allocator** | | | | |
 | `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL` | `1` | `1` | `1` | `1` |
 | `PYTORCH_HIP_ALLOC_CONF` | `expandable_segments:True,garbage_collection_threshold:0.8` | ← | ← | ← |
-| `FLASH_ATTENTION_TRITON_AMD_ENABLE` | `FALSE` | `TRUE` | `TRUE` | `FALSE` |
 | `TORCHINDUCTOR_FX_GRAPH_CACHE` | — | `1` | `1` | `1` |
 
 Why the per-arch differences:
 
-- **`TORCH_BLAS_PREFER_HIPBLASLT`** — hipBLASLt is the *default* GEMM backend only on RDNA4 (and CDNA);
-  on RDNA3/3.5 it's opt-in (rocBLAS stays the default) and on RDNA2 it's unsupported, so leave it unset
-  there to avoid a silent rocBLAS override.
+- **`TORCH_BLAS_PREFER_HIPBLASLT`** — set only where hipBLASLt is the default GEMM backend (RDNA4); on
+  RDNA3/3.5 rocBLAS stays the default, and on RDNA2 hipBLASLt is unsupported.
 - **`COMFYUI_ENABLE_MIOPEN` + MIOpen knobs** — ComfyUI force-disables MIOpen conv on RDNA2 and older, so
   those are moot there. On RDNA3+ keep MIOpen on with `FIND_MODE=2` (daily FAST — never a mid-generation
   solver-search stall; tune mode uses `3`).
-- **`FLASH_ATTENTION_TRITON_AMD_ENABLE`** — RDNA4 uses the flash-attn **CK** path (`FALSE`); RDNA3/3.5 use
-  the **Triton** flash path (`TRUE`), since their torch wheels usually ship no AOTriton image.
 - **`PYTORCH_TUNABLEOP_FILENAME`** — a per-arch path (`<gfx>` = `gfx1201`, `gfx1100`, …) so different cards
   never collide or get a foreign-arch file silently ignored by the validator.
 - **`TORCHINDUCTOR_FX_GRAPH_CACHE`** — only meaningful where `torch.compile` runs (the WMMA arches).
@@ -105,9 +100,9 @@ Why the per-arch differences:
 | **RDNA Load Checkpoint** | Generic — any unified checkpoint (SD1.5 / SDXL / SD3 / Pony / Illustrious / …) → MODEL, CLIP, VAE (+ weight/compute dtype: fp16 / bf16 / fp32 / fp8 weight-cast). |
 | **RDNA Load Diffusion Model** | Generic — any UNet/DiT from `diffusion_models` → MODEL (+ weight/compute dtype: fp8 / fp8-fast / fp16 / bf16 / fp32). Pair with stock CLIP/VAE loaders. |
 | **RDNA SDXL Loader** | Preset: SDXL/Pony/Illustrious checkpoint + clip-skip (−2 anime default) + weight/compute dtype. |
-| **RDNA Anima Loader** | Preset: waiANIMA UNet + Qwen3 CLIP + Qwen VAE. |
-| **RDNA Flux Loader** | Preset: Flux.1 Dev + dual CLIP (t5xxl+clip_l) + ae VAE; fp8-fast default. |
-| **RDNA Flux.2 Loader** | Preset: Flux.2 Dev + single Flux.2 CLIP + VAE; fp8-fast default. |
+| **RDNA Anima Loader** | Preset: waiANIMA UNet + Qwen3 CLIP + Qwen VAE; `token_bucket` (default 64, 0 = off) pads prompts so text-encoder shapes stay a finite set for TunableOp / MIOpen / `torch.compile`. |
+| **RDNA Flux Loader** | Preset: Flux.1 Dev + dual CLIP (t5xxl+clip_l) + ae VAE. |
+| **RDNA Flux.2 Loader** | Preset: Flux.2 Dev + single Flux.2 CLIP + VAE. |
 | **RDNA Qwen-Image Loader** | Preset: Qwen-Image UNet + Qwen CLIP + Qwen VAE. |
 | **RDNA SD3.5 Loader** | Preset: SD3.5 MMDiT + triple CLIP (clip_g+clip_l+t5xxl) + VAE. |
 | **RDNA HiDream Loader** | Preset: HiDream-I1 DiT + quad CLIP (clip-l + clip-g + t5xxl + llama) + VAE. |
@@ -123,8 +118,13 @@ checkpoints and **RDNA Load Diffusion Model** + stock CLIP/VAE for anything else
 (Wan, HunyuanVideo) default `compile` off because variable frame counts trigger recompiles.
 
 **Attention select** (on Optimize Model and every loader) forces the attention backend for that
-model only, via comfy's per-model `optimized_attention_override` — no relaunch needed. `default`
-keeps the launch-time `--use-*-attention` global.
+model only, via comfy's per-model `optimized_attention_override` — no relaunch needed. Choices:
+`default` (keeps the launch-time `--use-*-attention` global), `pytorch`, `sage`, `sub-quadratic`,
+`split`. `sage` falls back to the launch default when `sageattention` isn't installed.
+
+**Environment variables.** `COMFY_ANIMA_TOKEN_BUCKET=<n>` sets the Anima token bucket for core
+`CLIPLoader`-based Anima workflows (the RDNA Anima Loader's `token_bucket` input overrides it; unset or
+0 = off). `RDNA_KEEP_KITCHEN_FP8_GEMM=1` keeps comfy-kitchen's own fp8 GEMM kernel on RDNA4.
 
 **`info_log`** — every node has an advanced `info_log` boolean (default off) that toggles its own
 `[RDNA] …` console output. Turn it on to see what a node compiled/loaded/optimized.
@@ -134,44 +134,26 @@ keeps the launch-time `--use-*-attention` global.
 - **`torch.compile`** (`inductor`) is the biggest model-side lever on WMMA arches — large gains on
   newer/heavier models, less on simpler UNets like SDXL. It requires
   launching **without** `--enable-dynamic-vram`.
-- **fp8 compute (RDNA4):** RDNA4 has native fp8 matrix cores, and **ComfyUI auto-enables fp8 compute
-  on gfx1200/1201** (torch ≥ 2.7, ROCm ≥ 6.4 → it sets `SUPPORT_FP8_OPS`), so no flag is needed. The
-  lever is the loader `weight_dtype`: **`fp8_e4m3fn_fast`** engages fp8 `_scaled_mm` (plain
-  `fp8_e4m3fn` is VRAM-only / bf16 compute). On RDNA4 it can speed up large DiT GEMMs but tends to
-  **lose on small (SDXL-sized) linears** (per-call quant overhead outweighs the matmul saving), and it
-  is lossy. **`fp8_e4m3fn_fast` is opt-in, not the default.** Any fp8 `weight_dtype` expands the
-  `torch.compile` graph (extra quant / cast ops), and the cudagraph compile modes break on that
-  exploded graph — a general `torch.compile` behavior, not platform-specific — so the only safe compile
-  choice for fp8 is **`inductor (max-autotune-no-cudagraphs)`** (autotune, no cudagraph capture). The
-  loaders **auto-correct the `compile` widget to that mode the moment you select any fp8 `weight_dtype`**
-  (`fp8_e4m3fn`, `fp8_e4m3fn_fast`, or `fp8_e5m2`), so fp8 and compile stack (at the cost of a longer
-  first compile); you just can't pair fp8 with a conflicting compile mode. The **image DiT presets still
-  default `weight_dtype` to `default`** (comfy auto-picks fp16/bf16); switch to `fp8_e4m3fn_fast` when
-  you're VRAM-bound (large DiTs on ≤16 GB), with or without compile.
-  **HunyuanVideo keeps `fp8_e4m3fn_fast`** (its compile already defaults off, and a 13B video model
-  needs fp8 to fit). **Qwen-Image and Wan keep `default`**: their stock checkpoints are *scaled* fp8,
-  which comfy runs as mixed/quant ops with the baked scales (fast + accurate) — forcing naive
-  `fp8_e4m3fn_fast` there only discards the scales. **RDNA Status** shows the live `fp8 compute` state.
-- **Compute precision (fp16 / bf16 / fp32):** the loaders' `weight_dtype` also forces the UNet *compute*
-  dtype, not only an fp8 cast — it goes through comfy's `model_options['dtype']`, which comfy honors
-  directly (`sd.py:1853`/`1997`) over its own auto-pick. On AMD that auto-pick is order-based. So this
-  is an **opt-in per-model override**, not a default change: force `fp16`/`bf16` to override comfy's
-  choice for one model, or `fp32` to debug NaNs. The `weight_dtype` input is on every loader — the
-  DiT loaders (**RDNA Load Diffusion Model** + presets) expose the full list including `fp8_e4m3fn_fast`
-  (fp8 matmul), while the unified-checkpoint loaders (**RDNA Load Checkpoint**, **RDNA SDXL Loader**)
-  expose `fp16 / bf16 / fp32 / fp8_e4m3fn / fp8_e5m2` only — comfy's checkpoint path honors the dtype
-  cast but can't enable fp8 matmul, so the `_fast` variant is omitted there (fp8 = VRAM cast only).
-  Caveats: forcing `fp16` on a bf16-trained DiT can overflow/NaN, and `fp32` is slow and VRAM-heavy.
-  Leave `default` unless you need to override.
-- **Attention:** `flash` is a good default for image models. SageAttention targets very long
-  sequences (≫ 4096 tokens) and is lossy (quantized), so it isn't worth enabling for typical image
-  models; switch per-model with the `attention` input if you want to compare options.
+- **fp8 compute (RDNA4):** ComfyUI auto-enables fp8 compute on gfx1200/1201, so no flag is needed.
+  `fp8_e4m3fn_fast` engages fp8 `_scaled_mm` (plain `fp8_e4m3fn` is a VRAM-only cast with bf16
+  compute). It can speed up large DiT GEMMs, tends to lose on small SDXL-sized linears, and is lossy, so
+  it is opt-in: the presets default to `default` except **HunyuanVideo** (13B, needs fp8 to fit).
+  **Qwen-Image** and **Wan** stock checkpoints are already *scaled* fp8, which comfy runs with the baked
+  scales; forcing `fp8_e4m3fn_fast` there discards them. **RDNA Status** shows the live `fp8 compute`
+  state.
+- **Compute precision:** `weight_dtype` also forces the model *compute* dtype through comfy's
+  `model_options['dtype']`, overriding comfy's order-based auto-pick for that model. Use `fp16`/`bf16` to
+  override it, or `fp32` to debug NaNs (slow, VRAM-heavy; `fp16` on a bf16-trained DiT can overflow).
+  The unified-checkpoint loaders (**RDNA Load Checkpoint**, **RDNA SDXL Loader**) omit
+  `fp8_e4m3fn_fast`, since comfy's checkpoint path can't enable fp8 matmul there.
+- **Attention:** on RDNA4, `sage` with the RDNA4 SageAttention build measured 1.2-1.9x faster attention
+  than SDPA from ~1024 kv tokens on Flux, Qwen-Image, Wan and HunyuanVideo; SDXL is roughly a tie. It is
+  quantized (int8 QK / fp8 PV, cosine ~0.999), and small or masked calls fall back to SDPA. Other GPUs
+  use `pytorch` (SDPA).
 - **VAE decode:** keep `--bf16-vae`, and route decode through **RDNA VAE Decode (Tiled)** to avoid the
-  host-memory spill of a full decode (which can be slower than tiling on limited-VRAM cards). A
-  `vae_precision` input (on the VAE nodes **and** every loader/preset that outputs a VAE) overrides the
-  VAE's run dtype per-workflow: `default` keeps comfy's pick (honors `--bf16-vae`); force `fp32` for a
-  VAE that NaNs/artifacts in lower precision, or `bf16`/`fp16` for speed. It's validated against the
-  VAE's supported dtypes and kept at `default` if unsupported — there's no fp8 (VAEs have no fp8 path).
+  host-memory spill of a full decode. `vae_precision` (on the VAE nodes and every loader that outputs a
+  VAE) sets the VAE run dtype: `default` keeps comfy's pick (honors `--bf16-vae`), `fp32` fixes VAEs that
+  NaN or show artifacts; a dtype the VAE doesn't support is ignored.
 - **GEMM/conv tuning** (hipBLASLt/TunableOp + MIOpen) is configured at launch, not by a node. The
   KSampler needs nothing added: comfy already batches cond+uncond into one model call and skips
   uncond at cfg = 1, so sampling speed comes from the model node + the launch-time tuning.
@@ -180,8 +162,7 @@ keeps the launch-time `--use-*-attention` global.
 
 Drop **RDNA Status / Verify** into any workflow and run it. It prints your detected arch and a
 green `OK` when the expected performance paths are engaged, or `WARN:` lines for silent fallbacks
-(BLAS backend overrides, missing AOTriton images, TunableOp/MIOpen mismatches). Restart ComfyUI
-after editing the pack.
+(BLAS backend overrides, missing AOTriton images, TunableOp/MIOpen mismatches).
 
 ## Acknowledgments
 
@@ -198,3 +179,6 @@ arch-tuned for RDNA; the credits below cover the ideas and wiring drawn on.
   across frames instead of spilling the whole sequence to host memory (here via ComfyUI's native
   `decode_tiled` temporal support); and a pixel-space passthrough that skips tiling for pixel-space
   VAEs (e.g. z-image), where the decode is a passthrough and tiling only adds seams.
+- **[SageAttention](https://github.com/thu-ml/SageAttention)** — the quantized attention behind the
+  `sage` backend; [RDNA4-SageAttention](https://github.com/crashingalexsan/RDNA4-SageAttention) is the
+  RDNA4 build used here.

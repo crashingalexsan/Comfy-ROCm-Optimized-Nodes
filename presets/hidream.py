@@ -1,14 +1,4 @@
-"""RDNA-optimized loader-preset for HiDream (HiDream-I1 image DiT), split-loading path.
-
-Loads the HiDream DiT + its FOUR text encoders (long clip-l, long clip-g, t5xxl,
-llama_8b_3.1_instruct) + the HiDream/Flux VAE, then applies RDNA optimizations. Mirrors comfy's
-QuadrupleCLIPLoader exactly: load_clip auto-detects the four encoders from their state dicts, so
-no clip_type is passed (the 4-encoder path in comfy/sd.py builds the HiDream CLIP). Outputs
-MODEL, CLIP, VAE.
-
-NOTE: an all-in-one HiDream checkpoint (DiT + encoders + VAE in one file) loads via
-**RDNA Load Checkpoint** instead; this preset is for the split layout.
-"""
+"""RDNA loader preset for HiDream-I1 (UNet + four text encoders + VAE)."""
 from __future__ import annotations
 
 import comfy.sd

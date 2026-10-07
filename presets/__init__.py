@@ -1,8 +1,4 @@
-"""One-node model loader presets for comfyui_rdna.
-
-Each module wires a model family's stock loaders (UNet/checkpoint + CLIP(s) + VAE) with
-pre-optimized RDNA defaults, reusing the shared helpers from ``..rdna_loaders``.
-"""
+"""One-node loader presets: a model family's stock loaders plus the RDNA optimizations."""
 from .anima import RDNAAnimaLoader
 from .chroma import RDNAChromaLoader
 from .cosmos import RDNACosmosLoader
@@ -31,5 +27,3 @@ PRESET_NODES = [
     RDNAZImageLoader,
     RDNAHunyuanVideoLoader,
 ]
-
-__all__ = [c.__name__ for c in PRESET_NODES]

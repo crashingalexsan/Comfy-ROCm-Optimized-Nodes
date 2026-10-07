@@ -4,14 +4,13 @@ description = "Arch-aware performance and verification nodes for AMD RDNA GPUs o
 version = "1.0.0"
 license = { file = "LICENSE" }
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = []
 
 [project.urls]
 Repository = "https://github.com/crashingalexsan/Comfy-ROCm-Optimized-Nodes"
 
 [tool.comfy]
-# Verify this matches your Comfy Registry publisher id (https://registry.comfy.org) before `comfy node publish`
 PublisherId = "crashingalexsan"
 DisplayName = "Comfy ROCm Optimized Nodes"
 Icon = ""

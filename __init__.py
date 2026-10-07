@@ -1,30 +1,19 @@
-"""comfyui_rdna - RDNA2/3/3.5/4 (gfx103x/110x/115x/120x) ROCm performance nodes for ComfyUI.
-
-Arch-aware: defaults adapt to the detected GPU (see rdna_arch.py). Registered via the
-V3 ComfyExtension entrypoint.
-
-Layout:
-  rdna_arch.py      arch detection + capability table
-  rdna_common.py    shared optimize helpers (compile / attention / matmul)
-  rdna_loaders.py   generic loaders (Checkpoint, Diffusion Model) + shared loader helpers
-  rdna_optimize.py  RDNA Optimize (Model) / (VAE) nodes
-  rdna_vae.py       RDNA VAE Decode (Tiled) node
-  rdna_status.py    RDNA Status / Verify node
-  presets/          one-node model loader presets (SDXL, Anima, Flux, ...)
-"""
+"""comfyui_rdna - ROCm performance nodes for RDNA2/3/3.5/4; defaults follow the detected GPU (rdna_arch.py)."""
 from typing_extensions import override
 
 from comfy_api.latest import ComfyExtension, io
 
 from .presets import PRESET_NODES
+from .rdna_kitchen import setup as _kitchen_setup
 from .rdna_loaders import RDNACheckpointLoader, RDNADiffusionModelLoader
 from .rdna_optimize import RDNAOptimizeModel, RDNAOptimizeVAE
 from .rdna_status import RDNAStatus
 from .rdna_vae import RDNAVAEDecodeTiled
 
-# Serve the pack's frontend assets (web/) - currently a CSS tweak that enlarges the node
-# input tooltips so the per-gfx-family guidance is readable. Read by core regardless of the
-# V3 entrypoint (nodes.py checks hasattr(module, "WEB_DIRECTORY")).
+# At import so it applies to every workflow, not only ones using an RDNA node.
+_kitchen_setup()
+
+# Frontend: larger tooltips and the fp8 compile auto-correct.
 WEB_DIRECTORY = "./web"
 
 

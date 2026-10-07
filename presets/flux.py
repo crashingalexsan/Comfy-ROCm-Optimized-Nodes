@@ -1,16 +1,4 @@
-"""RDNA-optimized loader-preset for Flux.1 Dev (load + optimize in one node).
-
-Wiring mirrors blueprints/Text to Image (Flux.1 Dev).json:
-  * UNETLoader      -> flux1-dev.safetensors (models/diffusion_models)
-  * DualCLIPLoader  -> clip_l.safetensors + t5xxl (models/text_encoders), type "flux"
-  * VAELoader       -> ae.safetensors (models/vae)
-
-The blueprint leaves weight_dtype at "default", but this preset defaults to
-fp8_e4m3fn_fast: Flux.1 Dev is a 12B DiT and RDNA4 has native fp8, so the fp8 weight
-cast + fp8 matmul is the better steady-state choice on this stack (override to
-"default" for full precision, or for a pre-scaled fp8 Flux file). Built on the
-RDNAAnimaLoader template (V3 io.ComfyNode).
-"""
+"""RDNA loader preset for Flux.1 Dev (UNet + clip_l/t5xxl + ae VAE)."""
 from __future__ import annotations
 
 import comfy.sd

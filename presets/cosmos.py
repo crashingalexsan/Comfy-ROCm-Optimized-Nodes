@@ -1,11 +1,4 @@
-"""RDNA-optimized loader-preset for Cosmos Predict2 (NVIDIA Cosmos image/video DiT), split path.
-
-Loads the Cosmos DiT + a single old-t5xxl text encoder (CLIPType.COSMOS) + the Cosmos VAE, then
-applies RDNA optimizations. Outputs MODEL, CLIP, VAE.
-
-compile defaults to the arch choice (inductor on WMMA), tuned for the Predict2 image models. If
-you load a Cosmos video model, set compile='off' - variable frame counts recompile per length.
-"""
+"""RDNA loader preset for Cosmos Predict2 (UNet + T5 CLIP + VAE)."""
 from __future__ import annotations
 
 import comfy.sd

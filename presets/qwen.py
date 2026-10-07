@@ -1,18 +1,4 @@
-"""RDNA-optimized loader preset for the official Qwen-Image (load + optimize in one node).
-
-Mirrors the canonical ComfyUI Qwen-Image workflows
-(blueprints/"Text to Image (Qwen-Image).json" and "...(Qwen-Image 2512).json"):
-  * UNETLoader  -> qwen_image_fp8_e4m3fn.safetensors, weight_dtype widget = "default"
-                   (the fp8 cast is baked into the checkpoint, so the dtype widget stays
-                   "default"; flip to fp8_* only for a non-fp8 .safetensors).
-  * CLIPLoader  -> single CLIP qwen_2.5_vl_7b_fp8_scaled.safetensors, type widget = "qwen_image"
-                   => comfy.sd.CLIPType.QWEN_IMAGE.
-  * VAELoader   -> qwen_image_vae.safetensors.
-
-This is the OFFICIAL Qwen-Image (Alibaba's 20B MMDiT, Qwen2.5-VL text encoder via
-CLIPType.QWEN_IMAGE) - distinct from RDNAAnimaLoader, which loads waiANIMA with a Qwen3
-text encoder under CLIPType.STABLE_DIFFUSION.
-"""
+"""RDNA loader preset for Qwen-Image (UNet + Qwen2.5-VL CLIP + VAE)."""
 from __future__ import annotations
 
 import comfy.sd
@@ -41,12 +27,8 @@ class RDNAQwenImageLoader(io.ComfyNode):
                 io.Combo.Input("vae_name", options=folder_paths.get_filename_list("vae")),
                 _weight_dtype_input(
                     default="default",
-                    fp8_tooltip="Kept 'default': a scaled-fp8 checkpoint (qwen_image_fp8_e4m3fn) "
-                                "already runs fp8 matmul WITH its baked scales (ComfyUI picks the fp8 "
-                                "ops from the checkpoint's quant config, not this widget), so forcing "
-                                "fp8_e4m3fn_fast wouldn't speed it up - it would only override the unet "
-                                "dtype. For a non-scaled (bf16) Qwen checkpoint, pick fp8_e4m3fn_fast "
-                                "to get the fp8 matmul speedup.",
+                    fp8_tooltip="Keep 'default' for scaled-fp8 files (their baked scales already use fp8 matmul). "
+                                "For a bf16 file pick fp8_e4m3fn_fast.",
                 ),
                 *_opt_inputs(),
             ],

@@ -6,10 +6,14 @@ from comfy_api.latest import io
 from . import rdna_arch
 from .rdna_common import (
     ATTENTION_CHOICES,
+    ATTENTION_TIP,
+    CHANNELS_TIP,
     COMPILE_CHOICES,
     DYNAMIC_CHOICES,
+    DYNAMIC_TIP,
     INFO_LOG_TIP,
     MATMUL_CHOICES,
+    MATMUL_TIP,
     VAE_PRECISION_CHOICES,
     VAE_PRECISION_TIP,
     apply_vae_precision,
@@ -17,23 +21,8 @@ from .rdna_common import (
     optimize_vae,
 )
 
-_COMPILE_TIP = (
-    "torch.compile backend/mode. 'reduce-overhead' adds HIP graphs (fragile on ROCm); "
-    "'max-autotune' is slow to compile; first run per shape pays the compile cost. Requires "
-    "launching WITHOUT --enable-dynamic-vram. For an fp8 model use "
-    "'inductor (max-autotune-no-cudagraphs)' - fp8 expands the compute graph and the cudagraph "
-    "compile modes break on it (a general torch.compile behavior, not platform-specific). The RDNA "
-    "loaders set this when you pick an fp8 weight_dtype; this node has no dtype input, so pick it yourself."
-)
-_DYNAMIC_TIP = "Dynamic shapes. 'off' = one compile per resolution (fastest steady-state)."
-_CHANNELS_TIP = "Experimental NHWC memory format for conv-heavy UNets/VAEs. Enable if it helps."
-_MATMUL_TIP = ("torch.set_float32_matmul_precision; affects fp32 GEMMs only - a no-op for fp16/bf16 "
-               "models. Leave 'highest' unless running an fp32 model.")
-_ATTN_TIP = (
-    "Force the attention backend for this model only ('default' keeps the launch-time "
-    "--use-*-attention global); 'flash'/'sage' need their package installed, else it falls back "
-    "to the launch default."
-)
+_COMPILE_TIP = ("torch.compile backend/mode; the first run per shape compiles. reduce-overhead/cudagraphs use HIP "
+                "graphs (fragile on ROCm). For fp8 models pick 'inductor (max-autotune-no-cudagraphs)'.")
 
 
 class RDNAOptimizeModel(io.ComfyNode):
@@ -44,9 +33,8 @@ class RDNAOptimizeModel(io.ComfyNode):
             display_name="RDNA Optimize (Model)",
             category="RDNA",
             description=(
-                "Applies RDNA/ROCm runtime optimizations to a diffusion MODEL (torch.compile, "
-                "channels_last, fp32 matmul precision); insert between the loader and the KSampler. "
-                f"Detected GPU: {rdna_arch.summary()}."
+                "torch.compile, channels_last, fp32 matmul precision and attention backend for a MODEL; "
+                f"place between the loader and the sampler. Detected GPU: {rdna_arch.summary()}."
             ),
             inputs=[
                 io.Model.Input("model"),
@@ -54,12 +42,12 @@ class RDNAOptimizeModel(io.ComfyNode):
                                default=rdna_arch.default_compile(),
                                tooltip=_COMPILE_TIP + rdna_arch.compile_arch_note()),
                 io.Combo.Input("compile_dynamic", options=DYNAMIC_CHOICES, default="off",
-                               advanced=True, tooltip=_DYNAMIC_TIP),
-                io.Boolean.Input("channels_last", default=False, advanced=True, tooltip=_CHANNELS_TIP),
+                               advanced=True, tooltip=DYNAMIC_TIP),
+                io.Boolean.Input("channels_last", default=False, advanced=True, tooltip=CHANNELS_TIP),
                 io.Combo.Input("matmul_precision", options=MATMUL_CHOICES, default="highest",
-                               advanced=True, tooltip=_MATMUL_TIP),
+                               advanced=True, tooltip=MATMUL_TIP),
                 io.Combo.Input("attention", options=ATTENTION_CHOICES, default="default",
-                               tooltip=_ATTN_TIP + rdna_arch.attention_arch_note()),
+                               tooltip=ATTENTION_TIP + rdna_arch.attention_arch_note()),
                 io.Boolean.Input("info_log", default=False,
                                advanced=True, tooltip=INFO_LOG_TIP),
             ],
@@ -84,14 +72,13 @@ class RDNAOptimizeVAE(io.ComfyNode):
             display_name="RDNA Optimize (VAE)",
             category="RDNA",
             description=(
-                "Applies channels_last / torch.compile to a VAE decoder + encoder (best-effort, "
-                "experimental); tiled VAE can trigger recompiles, so keep compile off unless it "
-                "helps. The Model optimizer generally has more impact."
+                "channels_last, torch.compile and compute dtype for a VAE (experimental). Tiled decodes "
+                "recompile per tile shape, so keep compile off unless it helps."
             ),
             inputs=[
                 io.Vae.Input("vae"),
                 io.Combo.Input("compile", options=COMPILE_CHOICES, default="off", tooltip=_COMPILE_TIP),
-                io.Boolean.Input("channels_last", default=False, advanced=True, tooltip=_CHANNELS_TIP),
+                io.Boolean.Input("channels_last", default=False, advanced=True, tooltip=CHANNELS_TIP),
                 io.Combo.Input("vae_precision", options=VAE_PRECISION_CHOICES, default="default",
                                advanced=True, tooltip=VAE_PRECISION_TIP),
                 io.Boolean.Input("info_log", default=False,
@@ -103,7 +90,7 @@ class RDNAOptimizeVAE(io.ComfyNode):
     @classmethod
     def execute(cls, vae, compile, channels_last, vae_precision="default", info_log=False) -> io.NodeOutput:
         notes = []
-        vnote = apply_vae_precision(vae, vae_precision, where="Optimize(VAE)")
+        vnote = apply_vae_precision(vae, vae_precision)
         if vnote:
             notes.append(vnote)
         notes += optimize_vae(vae, compile, channels_last)

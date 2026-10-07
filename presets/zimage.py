@@ -1,20 +1,4 @@
-"""RDNA-optimized one-node loader preset for Z-Image (load + optimize).
-
-Mirrors the canonical ComfyUI Z-Image blueprints' Step1 "Load models" group:
-  blueprints/Text to Image (Z-Image-Base).json
-  blueprints/Text to Image (Z-Image-Turbo).json
-
-Both blueprints share IDENTICAL loader wiring, so this single preset serves Base
-*and* Turbo:
-  * UNETLoader   -> z_image_bf16 / z_image_turbo_bf16 (blueprint widget is "default";
-                    this preset overrides the weight_dtype INPUT default to fp8_e4m3fn_fast)
-  * CLIPLoader   -> type "lumina2" == comfy.sd.CLIPType.LUMINA2 (qwen_3_4b.safetensors)
-  * VAELoader    -> ae.safetensors
-
-The only Base vs Turbo difference is downstream of the loaders, in the KSampler
-(Base: steps 25 / cfg 4; Turbo: steps 8 / cfg 1) plus the same ModelSamplingAuraFlow
-shift=3 node -- none of which is part of this loader preset.
-"""
+"""RDNA loader preset for Z-Image Base/Turbo (UNet + Qwen3 lumina2 CLIP + ae VAE)."""
 from __future__ import annotations
 
 import comfy.sd

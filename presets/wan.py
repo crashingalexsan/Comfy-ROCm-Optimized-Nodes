@@ -1,28 +1,4 @@
-"""RDNA-optimized loader-preset for Wan 2.2 (Alibaba's open video diffusion model).
-
-Wiring is taken verbatim from the canonical ComfyUI blueprints
-``blueprints/Text to Video (Wan 2.2).json`` and ``blueprints/Image to Video (Wan 2.2).json``:
-
-  * two diffusion UNets - a *high-noise* and a *low-noise* expert
-    (e.g. wan2.2_t2v_high_noise_14B_fp8_scaled / ..._low_noise_14B_fp8_scaled).
-    Both blueprints load both and route them through separate KSamplerAdvanced
-    passes, so this node loads BOTH and outputs two MODELs (high, low).
-  * CLIP   : umt5_xxl_fp8_e4m3fn_scaled.safetensors, CLIPLoader ``type="wan"``
-             -> comfy.sd.CLIPType.WAN.
-  * VAE    : wan_2.1_vae.safetensors (Wan 2.2 reuses the 2.1 VAE).
-  * weight_dtype default "default" (the blueprint UNETLoaders use "default";
-    the fp8 already lives in the checkpoint weights).
-
-VIDEO / torch.compile caveat
-----------------------------
-Wan generates a *variable* number of frames (the ``length`` widget). torch.compile
-traces shapes, so a new frame count -> a fresh recompile, and inductor's HIP/CUDA
-graphs are fragile across those shape changes. For an interactive video preset that
-churn usually costs more than it saves, so the ``compile`` input DEFAULTS TO "off"
-here (overriding the arch-chosen default from ``_opt_inputs()`` / rdna_arch). The
-input is still exposed so a user who pins a single resolution+length can opt back in
-(try ``compile_dynamic="on"`` to reduce per-length recompiles).
-"""
+"""RDNA loader preset for Wan 2.2 (high/low-noise UNets + umt5 CLIP + VAE). Compile defaults off for video."""
 from __future__ import annotations
 
 import comfy.sd
@@ -60,11 +36,8 @@ class RDNAWanLoader(io.ComfyNode):
                                tooltip="Wan VAE (wan_2.1_vae.safetensors)."),
                 _weight_dtype_input(
                     default="default",
-                    fp8_tooltip="Kept 'default': Wan 2.2 fp8_scaled already runs fp8 matmul with its "
-                                "baked scales (ComfyUI picks the fp8 ops from the checkpoint's quant "
-                                "config, not this widget), so fp8_e4m3fn_fast wouldn't speed it up - "
-                                "it would only override the unet dtype. For a non-scaled (bf16) Wan "
-                                "checkpoint, pick fp8_e4m3fn_fast to engage fp8 matmul.",
+                    fp8_tooltip="Keep 'default' for scaled-fp8 files (their baked scales already use fp8 matmul). "
+                                "For a bf16 file pick fp8_e4m3fn_fast.",
                 ),
                 *_opt_inputs(compile_default="off"),
             ],
@@ -82,15 +55,12 @@ class RDNAWanLoader(io.ComfyNode):
                 attention="default", info_log=False) -> io.NodeOutput:
         dtype_opts = _weight_dtype_options(weight_dtype)
 
-        # High-noise expert UNet.
         unet_high_path = folder_paths.get_full_path_or_raise("diffusion_models", unet_name)
         model_high = comfy.sd.load_diffusion_model(unet_high_path, model_options=dtype_opts)
 
-        # Low-noise expert UNet.
         unet_low_path = folder_paths.get_full_path_or_raise("diffusion_models", unet_name_low)
         model_low = comfy.sd.load_diffusion_model(unet_low_path, model_options=dtype_opts)
 
-        # umt5_xxl text encoder, loaded as the Wan CLIP type (CLIPLoader type="wan").
         clip_path = folder_paths.get_full_path_or_raise("text_encoders", clip_name)
         clip = comfy.sd.load_clip(
             ckpt_paths=[clip_path],
@@ -98,14 +68,11 @@ class RDNAWanLoader(io.ComfyNode):
             clip_type=comfy.sd.CLIPType.WAN,
         )
 
-        # wan_2.1 VAE.
         vae_path = folder_paths.get_full_path_or_raise("vae", vae_name)
         vae = comfy.sd.VAE(sd=comfy.utils.load_torch_file(vae_path))
 
-        # Optimize each expert (compile defaults off for video - see module docstring).
-        # optimize_vae is shared and applied once (idempotent guard inside optimize_vae).
         model_high = _apply(model_high, vae, compile, compile_dynamic, channels_last,
                             matmul_precision, optimize_vae, attention, info_log, vae_precision)
-        model_low = _apply(model_low, vae, compile, compile_dynamic, channels_last,
-                           matmul_precision, optimize_vae, attention, info_log)
+        model_low = _apply(model_low, None, compile, compile_dynamic, channels_last,
+                           matmul_precision, False, attention, info_log)
         return io.NodeOutput(model_high, model_low, clip, vae)

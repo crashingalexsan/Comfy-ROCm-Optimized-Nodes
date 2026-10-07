@@ -1,11 +1,4 @@
-"""RDNA-optimized loader-preset for SDXL (and SDXL-family: Pony / Illustrious / NoobAI / wai...).
-
-SDXL is a UNIFIED checkpoint, so this is really `RDNA Load Checkpoint` + the one thing SDXL
-workflows almost always add: a CLIP-skip (`stop_at_clip_layer`). Anime SDXL checkpoints
-(Illustrious / Pony / waiIllustrious) are trained for clip-skip 2 (= -2); base SDXL uses -1.
-Loads the checkpoint via guess-config, applies the clip skip, and applies RDNA optimizations.
-For any NON-SDXL unified checkpoint (or to skip the clip-skip), use `RDNA Load Checkpoint`.
-"""
+"""RDNA loader preset for SDXL-family checkpoints (SDXL, Pony, Illustrious, NoobAI)."""
 from __future__ import annotations
 
 import comfy.sd
@@ -34,10 +27,7 @@ class RDNASDXLLoader(io.ComfyNode):
                                      "(Illustrious/Pony/wai); -1 = base SDXL / no skip."),
                 _weight_dtype_input(
                     default="default",
-                    fp8_tooltip="Weight/compute dtype for the UNet. fp8 ('fp8_e4m3fn'/'fp8_e5m2') is a "
-                                "VRAM-only weight cast here (comfy's checkpoint path has no fp8 matmul, "
-                                "and SDXL is small + saturated, so fp8 rarely helps on 16 GB). Force "
-                                "fp16/bf16 only to override comfy's auto choice. 'default' is recommended.",
+                    fp8_tooltip="fp8 here only saves VRAM (no fp8 matmul on the checkpoint path). 'default' recommended.",
                     include_fp8_fast=False,
                 ),
                 *_opt_inputs(),

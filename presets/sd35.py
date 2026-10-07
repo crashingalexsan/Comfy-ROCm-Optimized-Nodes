@@ -1,14 +1,4 @@
-"""RDNA-optimized loader-preset for SD3.5 (Stable Diffusion 3.5), split-loading path.
-
-Loads the MMDiT diffusion model + the THREE SD3 text encoders (clip_g, clip_l, t5xxl) +
-the SD3 VAE, then applies RDNA optimizations. CLIP type = comfy.sd.CLIPType.SD3 (the
-DualCLIPLoader 'sd3' recipe is clip-l/clip-g/t5 in any pair; the official triple uses all
-three - this preset wires all three for full quality, fp8 t5 optional via the model files).
-
-NOTE: if you use the ALL-IN-ONE sd3.5_large.safetensors checkpoint (DiT + clips + VAE in
-one file), use **RDNA Load Checkpoint** instead - this preset is for the split layout that
-lets you pick an fp8 t5 to save VRAM.
-"""
+"""RDNA loader preset for SD3.5 (UNet + clip_l/clip_g/t5xxl + VAE)."""
 from __future__ import annotations
 
 import comfy.sd
